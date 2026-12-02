@@ -1,70 +1,54 @@
-// Lumen Drift — tuning and palette. One matching palette across the whole game:
-// deep indigo night, warm amber for the player, cyan for what you collect, crimson for
-// what kills you, warm cream for text. Threats are the brightest warm colour on the
-// darkest field, so the eye always lands on the nearest danger first.
-export const FIELD = { width: 960, height: 540 };
+// config.js — every tuning number and the single colour palette for Lumen Drift Overdrive.
+// One palette, used by every file: deep indigo space, amber pilot, cyan motes, magenta threat.
+
+export const VIEW = { width: 1280, height: 720 };
 
 export const PALETTE = {
-  skyTop: '#0b0e2a',
-  skyBottom: '#1c1448',
-  nebulaA: 'rgba(88, 60, 180, 0.20)',
-  nebulaB: 'rgba(20, 120, 160, 0.14)',
-  star: '#dfe6ff',
-  playerCore: '#fff6d8',
-  playerGlow: '#ffc53d',
-  playerTrail: 'rgba(255, 197, 61, 0.55)',
-  mote: '#4de8e8',
-  moteGlow: 'rgba(77, 232, 232, 0.55)',
-  shardEdge: '#ff4d6d',
-  shardCore: '#5c0a1e',
-  shardGlow: 'rgba(255, 77, 109, 0.5)',
-  text: '#fff3d6',
-  textDim: '#b9b3e6',
-  banner: '#ffc53d',
-  danger: '#ff4d6d',
+  spaceTop: "#121238",
+  spaceBottom: "#070818",
+  nebulaA: "rgba(88, 60, 180, 0.20)",
+  nebulaB: "rgba(16, 110, 160, 0.16)",
+  starDim: "#8f96c8",
+  starBright: "#e8ecff",
+  pilotCore: "#fff3c4",
+  pilotMid: "#ffc93c",
+  pilotEdge: "#f08c1e",
+  pilotRing: "#ffe9a3",
+  moteCore: "#eaffff",
+  moteMid: "#3ae2e6",
+  moteGlow: "rgba(58, 226, 230, 0.55)",
+  prismCore: "#ffffff",
+  prismMid: "#ffe066",
+  prismGlow: "rgba(255, 224, 102, 0.6)",
+  shardLight: "#ff7ab8",
+  shardMid: "#f43f8e",
+  shardDark: "#8e1e56",
+  shardGlow: "rgba(244, 63, 142, 0.5)",
+  splitterLight: "#c99aff",
+  splitterMid: "#8b5cf6",
+  splitterDark: "#4c1d95",
+  chaserLight: "#ffb199",
+  chaserMid: "#ff5a3c",
+  chaserDark: "#8e2412",
+  hudText: "#f4f6ff",
+  hudDim: "#aab3e0",
+  accent: "#ffc93c",
+  danger: "#ff4d6d",
+  shield: "#7df0ff",
 };
 
-export const STEP = 1 / 60;
-
-export const PLAYER = {
-  radius: 13,
-  accel: 2600, // px/s^2 toward the pointer or keys
-  maxSpeed: 430,
-  damping: 4.2, // per second, how fast velocity bleeds off
-  trailLength: 26,
-  invulnerableSeconds: 2,
+export const TUNING = {
+  pilotRadius: 17,
+  pilotSpeed: 520,
+  pilotAccel: 4200,
+  startLives: 3,
+  invulnerableSeconds: 1.6,
+  moteScore: 25,
+  prismScore: 150,
+  skimRadius: 46,
+  skimCharge: 0.34,
+  skimScore: 40,
+  multiplierMax: 8,
+  waveBonusBase: 250,
+  shieldSeconds: 6,
 };
-
-export const MOTE = {
-  radius: 9,
-  baseValue: 10,
-  targetOnField: 7,
-  respawnDelaySeconds: 0.4,
-};
-
-export const SHARD = {
-  baseRadius: 15,
-  baseSpeed: 62,
-  speedPerWave: 11,
-  maxSpeed: 210,
-  baseCount: 5,
-  countPerWave: 3,
-  maxCount: 34,
-};
-
-// Skim: flying close to a shard without touching it charges the multiplier.
-export const SKIM = {
-  band: 56, // px beyond the shard's edge where a skim counts
-  chargePerSecond: 55,
-  chargePerLevel: 100,
-  maxMultiplier: 8,
-  decayPerSecond: 0.55, // multiplier levels lost per second idle
-};
-
-export const WAVE = {
-  motesToClear: (wave) => Math.min(8 + wave, 16),
-  clearBonus: 250,
-  bannerSeconds: 2.2,
-};
-
-export const LIVES_START = 3;

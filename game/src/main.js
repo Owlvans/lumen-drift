@@ -1,149 +1,211 @@
-// Lumen Drift — the loop: fixed-step simulation, same-frame steering, screen state
-// machine (title → play → game over → instant restart), and the ?shot= scenes that
-// stage a deterministic frame for screenshots.
-import { FIELD, STEP } from './config.js';
-import { createWorld, startGame, stepWorld, SCREEN_OVER, SCREEN_PLAY, SCREEN_TITLE } from './world.js';
-import { renderWorld } from './render.js';
-import { createInput } from './input.js';
-import {
-  ensureAudio,
-  toggleMute,
-  playCollect,
-  playSkim,
-  playDeath,
-  playWaveClear,
-  playGameOver,
-} from './audio.js';
-import { stageShot } from './shots.js';
+// main.js — the game loop and rules for Lumen Drift Overdrive.
+// One rule, learned in ten seconds: eat motes, dodge threats. The mastery is the skim —
+// flying close to a threat without touching it charges a multiplier up to x8 that every
+// mote then pays out, so the safest line is never the best-paid line.
 
-const canvas = document.getElementById('game');
-const ctx = canvas.getContext('2d');
-const status = document.getElementById('status');
-const params = new URLSearchParams(window.location.search);
-const shotName = params.get('shot');
-const seed = Number(params.get('seed') ?? '1') || 1;
+import { TUNING, VIEW } from "./config.js";
+import { makeRandom } from "./random.js";
+import { createAudio } from "./audio.js";
+import { createInput } from "./input.js";
+import { createWorld, startWave, stepWorld, addPopup, burst, splitThreat, pilotShielded } from "./entities.js";
+import { drawBackground, drawMote, drawThreat, drawPilot, drawParticles, drawPopups } from "./render.js";
+import { drawHud, drawTitle, drawWaveBanner, drawGameOver, drawPaused } from "./hud.js";
+import { buildShotScene } from "./shots.js";
 
-let world;
-let scale = 1;
-let offsetX = 0;
-let offsetY = 0;
-let lastStatus = '';
-
-/** Fit the 960×540 field into the window, letterboxed, and keep it crisp. */
-function resize() {
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  canvas.width = Math.floor(window.innerWidth * dpr);
-  canvas.height = Math.floor(window.innerHeight * dpr);
-  scale = Math.min(canvas.width / FIELD.width, canvas.height / FIELD.height);
-  offsetX = (canvas.width - FIELD.width * scale) / 2;
-  offsetY = (canvas.height - FIELD.height * scale) / 2;
-}
-window.addEventListener('resize', resize);
-resize();
-
+const canvas = document.getElementById("game-canvas");
+const ctx = canvas.getContext("2d");
+const params = new URLSearchParams(location.search);
+const seed = Number(params.get("seed") || "7");
+const audio = createAudio();
 const input = createInput(canvas);
 
-function pointerInField() {
-  if (!input.pointer.active) return { active: false, x: 0, y: 0 };
-  return {
-    active: true,
-    x: (input.pointer.x * (canvas.width / window.innerWidth) - offsetX) / scale,
-    y: (input.pointer.y * (canvas.height / window.innerHeight) - offsetY) / scale,
-  };
+const game = {
+  state: "title",
+  score: 0,
+  best: 0,
+  lives: TUNING.startLives,
+  multiplier: 1,
+  charge: 0,
+  invulnerableUntil: 0,
+  world: createWorld(makeRandom(seed * 1000 + 17)),
+};
+
+function resetRun() {
+  game.score = 0;
+  game.lives = TUNING.startLives;
+  game.multiplier = 1;
+  game.charge = 0;
+  game.invulnerableUntil = 0;
+  game.world.pilot.x = VIEW.width / 2;
+  game.world.pilot.y = VIEW.height - 150;
+  game.world.pilot.vx = 0;
+  game.world.pilot.vy = 0;
+  game.world.pilot.shieldUntil = 0;
+  startWave(game.world, 1);
+  game.state = "playing";
 }
 
-function announce() {
-  const line =
-    world.screen === SCREEN_PLAY
-      ? `Score ${world.score}, wave ${world.wave}, ${world.lives} lives, multiplier ${Math.floor(world.multiplier)}.`
-      : world.screen === SCREEN_OVER
-        ? `Game over. Final score ${world.score}. Press R to play again.`
-        : 'Lumen Drift. Click or press Enter to play.';
-  if (line !== lastStatus) {
-    status.textContent = line;
-    lastStatus = line;
+function award(base, x, y, label) {
+  const points = base * game.multiplier;
+  game.score += points;
+  addPopup(game.world, x, y, label || `+${points}`, "#3ae2e6");
+}
+
+function loseLife() {
+  const world = game.world;
+  audio.hit();
+  burst(world, world.pilot.x, world.pilot.y, "#ff4d6d", 26);
+  game.lives -= 1;
+  game.multiplier = 1;
+  game.charge = 0;
+  if (game.lives <= 0) {
+    game.state = "over";
+    game.best = Math.max(game.best, game.score);
+    audio.gameOver();
+  } else {
+    game.invulnerableUntil = world.time + TUNING.invulnerableSeconds;
+    world.pilot.x = VIEW.width / 2;
+    world.pilot.y = VIEW.height - 150;
+    world.pilot.vx = 0;
+    world.pilot.vy = 0;
   }
 }
 
-function drawFrame() {
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.fillStyle = '#07081a';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.setTransform(scale, 0, 0, scale, offsetX, offsetY);
-  renderWorld(ctx, world);
-  announce();
-}
+function updatePlaying(dt) {
+  const world = game.world;
+  const p = world.pilot;
 
-function handleEvents() {
-  for (const event of world.events) {
-    if (event === 'collect') playCollect(Math.floor(world.multiplier));
-    else if (event === 'skim') playSkim(Math.floor(world.multiplier));
-    else if (event === 'death') playDeath();
-    else if (event === 'waveclear') playWaveClear();
-    else if (event === 'gameover') playGameOver();
+  // Steering: keys accelerate, the mouse pulls directly — either way the pilot moves this frame.
+  if (input.usingKeys()) {
+    p.vx += input.axisX() * TUNING.pilotAccel * dt;
+    p.vy += input.axisY() * TUNING.pilotAccel * dt;
+  } else if (input.mouse.active) {
+    const dx = input.mouse.x - p.x;
+    const dy = input.mouse.y - p.y;
+    const dist = Math.hypot(dx, dy);
+    const step = Math.min(dist, TUNING.pilotSpeed * 1.7 * dt);
+    if (dist > 2) { p.x += (dx / dist) * step; p.y += (dy / dist) * step; }
+    p.vx = 0; p.vy = 0;
   }
-}
+  p.vx *= Math.pow(0.0015, dt);
+  p.vy *= Math.pow(0.0015, dt);
+  const speed = Math.hypot(p.vx, p.vy);
+  if (speed > TUNING.pilotSpeed) { p.vx = (p.vx / speed) * TUNING.pilotSpeed; p.vy = (p.vy / speed) * TUNING.pilotSpeed; }
+  p.x += p.vx * dt;
+  p.y += p.vy * dt;
 
-function handlePressed() {
-  for (const key of input.consumePressed()) {
-    ensureAudio();
-    if (key === 'm') {
-      toggleMute();
-    } else if (key === 'p' && world.screen === SCREEN_PLAY) {
-      world.paused = !world.paused;
-    } else if (world.screen === SCREEN_TITLE && (key === 'enter' || key === ' ' || key === 'pointer')) {
-      startGame(world);
-    } else if (world.screen === SCREEN_OVER && (key === 'r' || key === 'enter' || key === ' ' || key === 'pointer')) {
-      world.best = Math.max(world.best, world.score);
-      try {
-        window.localStorage.setItem('lumen-drift-best', String(world.best));
-      } catch {
-        // Storage may be unavailable; the best score simply does not persist.
+  stepWorld(world, dt);
+
+  // Eating motes pays the multiplier; finishing the wave's motes clears the wave.
+  for (let i = world.motes.length - 1; i >= 0; i--) {
+    const m = world.motes[i];
+    if (Math.hypot(m.x - p.x, m.y - p.y) < m.r + TUNING.pilotRadius + 4) {
+      world.motes.splice(i, 1);
+      if (m.kind === "prism") {
+        award(TUNING.prismScore, m.x, m.y, `PRISM +${TUNING.prismScore * game.multiplier}`);
+        p.shieldUntil = world.time + TUNING.shieldSeconds;
+        audio.prism();
+        burst(world, m.x, m.y, "#ffe066", 18);
+      } else {
+        world.motesEaten += 1;
+        award(TUNING.moteScore, m.x, m.y);
+        audio.pickup();
+        burst(world, m.x, m.y, "#3ae2e6", 7);
       }
-      startGame(world);
+    }
+  }
+  if (world.motesEaten >= world.motesNeeded) {
+    const bonus = TUNING.waveBonusBase + world.wave * 50;
+    game.score += bonus;
+    addPopup(world, VIEW.width / 2, 240, `WAVE BONUS +${bonus}`, "#ffc93c");
+    audio.waveClear();
+    startWave(world, world.wave + 1);
+    return;
+  }
+
+  // Threats: touching one costs a life (or the shield). Skimming one charges the multiplier.
+  const invulnerable = world.time < game.invulnerableUntil;
+  for (let i = world.threats.length - 1; i >= 0; i--) {
+    const t = world.threats[i];
+    const dist = Math.hypot(t.x - p.x, t.y - p.y);
+    if (dist < t.r + TUNING.pilotRadius - 4) {
+      if (pilotShielded(world)) {
+        world.threats.splice(i, 1);
+        if (t.kind === "splitter") splitThreat(world, t);
+        award(30, t.x, t.y, "SHIELD BASH +30");
+        burst(world, t.x, t.y, "#7df0ff", 14);
+      } else if (!invulnerable) {
+        if (t.kind === "splitter") splitThreat(world, t);
+        loseLife();
+        return;
+      }
+    } else if (!t.skimmed && dist < t.r + TUNING.skimRadius) {
+      t.skimmed = true;
+      game.charge += TUNING.skimCharge;
+      game.score += TUNING.skimScore;
+      addPopup(world, p.x, p.y - 40, `SKIM +${TUNING.skimScore}`, "#ffc93c");
+      audio.skim();
+      if (game.charge >= 1 && game.multiplier < TUNING.multiplierMax) {
+        game.charge = 0;
+        game.multiplier += 1;
+        addPopup(world, p.x, p.y - 74, `MULTIPLIER x${game.multiplier}`, "#ffc93c");
+      } else if (game.multiplier >= TUNING.multiplierMax) {
+        game.charge = 1;
+      }
     }
   }
 }
 
-let accumulator = 0;
-let lastTime = 0;
-
-function frame(time) {
-  requestAnimationFrame(frame);
-  const dt = Math.min(0.1, (time - lastTime) / 1000 || 0);
-  lastTime = time;
-  handlePressed();
-  if (world.screen === SCREEN_PLAY && !world.paused) {
-    accumulator += dt;
-    while (accumulator >= STEP) {
-      stepWorld(world, STEP, { dir: input.keyVector(), pointer: pointerInField() });
-      handleEvents();
-      accumulator -= STEP;
-    }
-  } else if (world.screen === SCREEN_TITLE) {
-    // The title field lives: the wisp drifts on its own behind the title.
-    accumulator += dt;
-    while (accumulator >= STEP) {
-      stepWorld(world, STEP, { dir: { x: 0, y: 0 }, pointer: { active: false } });
-      accumulator -= STEP;
-    }
-  }
-  drawFrame();
+function render() {
+  const world = game.world;
+  drawBackground(ctx, world);
+  for (const m of world.motes) drawMote(ctx, m, world.time);
+  for (const t of world.threats) drawThreat(ctx, t);
+  drawParticles(ctx, world);
+  if (game.state !== "over") drawPilot(ctx, world, world.time < game.invulnerableUntil);
+  drawPopups(ctx, world);
+  drawHud(ctx, game);
+  if (game.state === "title") drawTitle(ctx, game);
+  if (game.state === "playing" && world.time < world.bannerUntil) drawWaveBanner(ctx, game);
+  if (game.state === "over") drawGameOver(ctx, game);
+  if (game.state === "paused") drawPaused(ctx);
 }
 
-if (shotName !== null) {
-  // A screenshot scene: stage it once, draw one frame, and say so for the capture.
-  const staged = stageShot(shotName, seed);
-  world = staged.world;
-  world.screen = staged.screen;
-  drawFrame();
-  window.__shotReady = true;
+// Screenshot mode: build one frozen, real scene and keep re-rendering it.
+const shotName = params.get("shot");
+if (shotName) {
+  buildShotScene(shotName, game);
+  render();
+  setInterval(render, 500);
 } else {
-  world = createWorld((Date.now() % 2147483647) || 1);
-  try {
-    world.best = Number(window.localStorage.getItem('lumen-drift-best') ?? '0') || 0;
-  } catch {
-    world.best = 0;
+  startWave(game.world, 1);
+  let last = performance.now();
+  function frame(now) {
+    const dt = Math.min(0.033, (now - last) / 1000);
+    last = now;
+    game.world.time += 0; // world time advances inside stepWorld / title drift below
+    if (game.state === "playing") {
+      updatePlaying(dt);
+    } else {
+      game.world.time += dt;
+      if (game.state === "title") {
+        // Gentle drift behind the title so the cabinet feels alive.
+        for (const t of game.world.threats) { t.x += t.vx * dt * 0.4; t.y += t.vy * dt * 0.4; t.angle += t.spin * dt; }
+      }
+    }
+    if (input.consumePress("Enter") || input.consumePress("MouseDown")) {
+      audio.unlock();
+      if (game.state === "title" || game.state === "over") resetRun();
+    }
+    if (input.consumePress("KeyR") && game.state === "over") resetRun();
+    if (input.consumePress("KeyP")) {
+      if (game.state === "playing") game.state = "paused";
+      else if (game.state === "paused") game.state = "playing";
+    }
+    if (input.consumePress("KeyM")) audio.toggleMute();
+    input.clearPresses();
+    render();
+    requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);
 }
